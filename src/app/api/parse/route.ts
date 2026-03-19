@@ -4,11 +4,6 @@ import { ParsedResult, Segment } from "@/types";
 import { toRomaji } from "wanakana";
 import path from "path";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
-import { getOpenId } from "@/lib/auth";
-import { getCredits, consumeCredits, getSongsParsed, incrementSongsParsed } from "@/lib/wx-credits";
-
-const FREE_SONGS = 3;
-const PARSE_COST = 20;
 
 const MAX_CHARS = 2000;
 
@@ -117,33 +112,12 @@ function tokenizeLine(tokenizer: any, text: string): ParsedResult {
 
 // ── Route ──────────────────────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
-  const openId = getOpenId(request);
-
   try {
     const body = await request.json();
     const { lyrics, lines: preLines } = body as { lyrics?: string; lines?: string[] };
 
     // ── Path A: pre-split lines from LRC search ──────────────────────────
     if (Array.isArray(preLines) && preLines.length > 0) {
-      // Credit check: first FREE_SONGS songs free, then PARSE_COST each
-      if (!openId) {
-        return NextResponse.json({ error: "请先登录" }, { status: 401 });
-      }
-
-      const [balance, songsParsed] = await Promise.all([
-        getCredits(openId),
-        getSongsParsed(openId),
-      ]);
-
-      const isSongFree = songsParsed < FREE_SONGS;
-
-      if (!isSongFree && balance < PARSE_COST) {
-        return NextResponse.json(
-          { error: `积分不足，搜索歌词需要 ${PARSE_COST} 积分，请充值后继续使用 ✦` },
-          { status: 429, headers: { "X-Credits-Remaining": String(balance) } }
-        );
-      }
-
       const allLines = preLines.map((l) => l.trim()).filter(Boolean);
       const tokenizer = await getTokenizer();
 
@@ -158,33 +132,10 @@ export async function POST(request: NextRequest) {
       const parsed = uniqueLines.map((l) => tokenizeLine(tokenizer, l));
       const expanded = expandMap.map((i) => parsed[i]);
 
-      const left = isSongFree ? balance : await consumeCredits(openId, PARSE_COST);
-      await incrementSongsParsed(openId);
-
-      return NextResponse.json(expanded, {
-        headers: { "X-Credits-Remaining": String(left) },
-      });
+      return NextResponse.json(expanded);
     }
 
     // ── Path B: raw lyrics input — requires Gemini ───────────────────────
-    if (!openId) {
-      return NextResponse.json({ error: "请先登录" }, { status: 401 });
-    }
-
-    const [balance, songsParsed] = await Promise.all([
-      getCredits(openId),
-      getSongsParsed(openId),
-    ]);
-
-    const isSongFree = songsParsed < FREE_SONGS;
-
-    if (!isSongFree && balance < PARSE_COST) {
-      return NextResponse.json(
-        { error: `积分不足，解析歌词需要 ${PARSE_COST} 积分，请充值后继续使用 ✦` },
-        { status: 429, headers: { "X-Credits-Remaining": String(balance) } }
-      );
-    }
-
     if (!lyrics || typeof lyrics !== "string") {
       return NextResponse.json({ error: "Invalid input" }, { status: 400 });
     }
@@ -202,15 +153,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "未能识别到有效歌词，请检查输入内容" }, { status: 400 });
     }
 
-    // Consume credits and increment song counter
-    let left: number;
-    if (isSongFree) {
-      left = balance; // no deduction
-    } else {
-      left = await consumeCredits(openId, PARSE_COST);
-    }
-    await incrementSongsParsed(openId);
-
     const uniqueLines: string[] = [];
     const lineToIdx = new Map<string, number>();
     const expandMap: number[] = [];
@@ -223,9 +165,7 @@ export async function POST(request: NextRequest) {
     const parsed = uniqueLines.map((line) => tokenizeLine(tokenizer, line));
     const expanded = expandMap.map((i) => parsed[i]);
 
-    return NextResponse.json(expanded, {
-      headers: { "X-Credits-Remaining": String(left) },
-    });
+    return NextResponse.json(expanded);
   } catch (error) {
     console.error("Parse error:", error);
     const msg = error instanceof Error ? error.message : "解析失败，请重试";

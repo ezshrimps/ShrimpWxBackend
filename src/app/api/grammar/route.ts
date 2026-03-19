@@ -4,9 +4,6 @@ type ObjectSchema = any;
 import { NextRequest, NextResponse } from "next/server";
 import { GrammarUnit } from "@/types";
 import { getOpenId } from "@/lib/auth";
-import { getCredits, consumeCredits } from "@/lib/wx-credits";
-
-const GRAMMAR_COST = 3;
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY ?? "");
 
@@ -51,21 +48,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid input" }, { status: 400 });
     }
 
-    // ── 30% free rule ──────────────────────────────────────────────────────
-    const freeThreshold = totalLines ? Math.ceil(totalLines * 0.3) : 0;
-    const isFree = typeof lineIndex === "number" && lineIndex < freeThreshold;
-
-    // ── Credit check (non-free lines only) ────────────────────────────────
-    if (!isFree) {
-      const balance = await getCredits(openId);
-      if (balance < GRAMMAR_COST) {
-        return NextResponse.json(
-          { error: "积分不足，请充值后继续使用 ✦" },
-          { status: 429, headers: { "X-Credits-Remaining": String(balance) } }
-        );
-      }
-    }
-
     // ── Gemini grammar analysis ────────────────────────────────────────────
     const model = genAI.getGenerativeModel({
       model: "gemini-2.5-flash-lite",
@@ -96,23 +78,7 @@ partOfSpeech must be one of: 名词/动词/助词/形容词/副词/助动词/接
       );
     }
 
-    // ── Consume credit (non-free lines only) ──────────────────────────────
-    let creditsLeft: number;
-
-    if (isFree) {
-      creditsLeft = await getCredits(openId);
-    } else {
-      try {
-        creditsLeft = await consumeCredits(openId, GRAMMAR_COST);
-      } catch {
-        return NextResponse.json({ error: "积分扣除失败，请重试" }, { status: 500 });
-      }
-    }
-
-    return NextResponse.json(
-      { units, translation: parsed.translation ?? "" },
-      { headers: { "X-Credits-Remaining": String(creditsLeft) } }
-    );
+    return NextResponse.json({ units, translation: parsed.translation ?? "" });
   } catch (error) {
     console.error("Grammar error:", error);
     return NextResponse.json({ error: "语法解析失败" }, { status: 500 });
